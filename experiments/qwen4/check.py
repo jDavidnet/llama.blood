@@ -1,6 +1,6 @@
 """Run it in the folder with the model files.
 check.py weights         compare the SHA-256 of the three shards with model.json
-check.py tokens          generate 256 tokens twice and compare them with llama.cpp's in expected.json
+check.py tokens [FLAG]   generate 256 tokens twice and compare them with llama.cpp's in expected.json. FLAG is --qwen4 or --chonk.
 """
 import hashlib, json, subprocess, sys
 from pathlib import Path
@@ -38,4 +38,5 @@ def tokens(flag="--qwen4"):
 match sys.argv[1:]:
     case ["weights"]: weights()
     case ["tokens"]: tokens()
+    case ["tokens", flag]: tokens(flag)
     case _: sys.exit(__doc__)

@@ -1,0 +1,38 @@
+/// Keeps recently used Qwen4 experts on the GPU, so that a repeated route needs no copy. See experiments/qwen4.
+/// Each layer owns `slots` places and gives up the one used longest ago. The result of the model does not change.
+namespace bcpp
+
+/// Added to a slot number when the expert is already there.
+priv const EXPERT_LOADED: u32 = 256
+
+pub struct ExpertCache {
+    slots: u64
+    /// The expert in each slot of each layer. `Q4_EXPERTS` marks an empty slot.
+    owners: Vec<u32>
+    /// The token step that last used each slot, 0 for never.
+    used: Vec<u64>
+    step: u64
+    pub hits: u64
+}
+
+/// `slots` must be at least `Q4_ROUTED`, so that one step never drops an expert it still needs.
+pub fn ExpertCache.new(slots: u64) -> ExpertCache {
+    ExpertCache { slots: slots, owners: Vec.filled(slots * Q4_LAYERS, Q4_EXPERTS), used: Vec.filled(slots * Q4_LAYERS, 0u64), step: 0, hits: 0 }
+}
+
+/// Starts a token. The experts taken in one step stay until the next.
+pub fn ExpertCache.next_step(mut c: ExpertCache) { c.step += 1 }
+
+/// The slot of an expert, plus `EXPERT_LOADED` when it needs no copy.
+pub fn ExpertCache.take(mut c: ExpertCache, layer: u64, expert: u32) -> u32 {
+    let base = layer * c.slots
+    let pick = base
+    let found = false
+    for s in base..(base + c.slots) {
+        if c.owners[s] == expert { pick = s; found = true; break }
+        if c.used[s] < c.used[pick] { pick = s }
+    }
+    c.used[pick] = c.step
+    if found { c.hits += 1 } else { c.owners[pick] = expert }
+    (pick - base).to_u32() + (if found { EXPERT_LOADED } else { 0u32 })
+}

@@ -1,6 +1,6 @@
 // Experimental single-stream Qwen4-35B-A3B CUDA operations for llama.blood.
 // The model arithmetic follows llama.cpp's qwen4exp graph (MIT). See THIRD_PARTY.md.
-// Weight offsets generated from the pinned GGUF. src/qwen4.blood drives the operations.
+// Weight offsets generated from the pinned GGUF. src/qwen4.blood drives the operations and src/chonk.blood picks the expert slots.
 #define NOMINMAX
 #include <windows.h>
 #include <cuda_runtime.h>
@@ -42,7 +42,7 @@ static float *f(string s){return (float*)w(s).p;}
 constexpr int D=2048, E=589824, N=2048;
 static float *res,*xn,*lo,*gates,*x,*a,*b,*c,*d,*out,*hist,*state,*kv,*phist,*logits,*scores,*coeff;
 static B *loaded,*ple;
-static U *idx,prev1,prev2;
+static U *idx,slots,prev1,prev2;
 __device__ float sig(float v){return 1.f/(1.f+expf(-v));}
 __device__ float sil(float v){return v*sig(v);}
 __device__ float sum256(float v){
@@ -262,10 +262,10 @@ static void experts(U layer,U *data){
     Banks g,u,down;
     B *src[]={w("ffn_gate_exps").p,w("ffn_up_exps").p,w("ffn_down_exps").p};
     for(int j=0;j<8;j++){
-        U expert=data[j];
-        if(expert>=256)throw std::runtime_error("bad expert");
-        B* base=loaded+(layer*8+j)*3ULL*E;
-        for(int k=0;k<3;k++)
+        U expert=data[j],slot=data[j+8]&255;
+        if(expert>=256||slot>=slots)throw std::runtime_error("bad expert slot");
+        B* base=loaded+(layer*slots+slot)*3ULL*E;
+        if(data[j+8]<256)for(int k=0;k<3;k++)
             ck(cudaMemcpy(base+k*E,src[k]+expert*E,E,cudaMemcpyHostToDevice));
         g.p[j]=base;u.p[j]=base+E;down.p[j]=base+2*E;
     }
@@ -285,9 +285,11 @@ __global__ void best(float *v,U *id){
     picks[i]=j;__syncthreads();
     if(!i){for(int k=1;k<256;k++)if(v[picks[k]]>v[j])j=picks[k];*id=isfinite(v[j])?j:0xffffffffu;}
 }
-static void setup(const char *path){
+static void setup(const char *path,U width){
+    if(width<8||width>256)throw std::runtime_error("bad number of expert slots");
+    slots=width;
     load_weights(path);
-    loaded=alloc<B>(40ULL*8*3*E);
+    loaded=alloc<B>(40ULL*slots*3*E);
     for(auto pp:{&res,&xn,&lo,&gates,&x,&a,&b,&c,&d,&out,&scores,&coeff})*pp=alloc<float>(32768);
     hist=alloc<float>(40*8192*3);phist=alloc<float>(8192*9);
     state=alloc<float>(40*4096*128);kv=alloc<float>(10*N*1024);
@@ -300,7 +302,7 @@ static void pick(U *data){
 extern "C" __declspec(dllexport) int q4_run(U op,U arg,U pos,const char *path,U *data,char *err,size_t cap){
     try{
         switch(op){
-        case 0:setup(path);break;
+        case 0:setup(path,arg);break;
         case 1:
             prev1=prev2=248044;
             ck(cudaMemset(hist,0,40*8192*3*4));ck(cudaMemset(phist,0,8192*9*4));

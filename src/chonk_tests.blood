@@ -1,0 +1,53 @@
+namespace bcpp
+
+test "expert cache reuses an expert only in its own layer" {
+    let c = ExpertCache.new(8)
+    c.next_step()
+    assert c.take(3, 200) == 0u32
+    assert c.take(3, 200) == EXPERT_LOADED
+    assert c.take(4, 200) == 0u32
+    assert c.take(39, 255) == 0u32
+    assert c.hits == 1
+}
+test "expert cache drops the expert used longest ago" {
+    let c = ExpertCache.new(8)
+    for e in 0u32..8 {
+        c.next_step()
+        assert c.take(0, e) == e
+    }
+    c.next_step()
+    assert c.take(0, 0) == EXPERT_LOADED
+    c.next_step()
+    assert c.take(0, 100) == 1u32
+    assert c.take(0, 1) == 2u32
+    assert c.take(0, 0) == EXPERT_LOADED
+}
+// `held` plays the GPU: a slot changes only when the cache asks for a copy.
+test "expert cache slots always hold the routed experts of the step" {
+    let r = std.rand.seeded(11)
+    for slots in [8u64, 9, 128] {
+        let c = ExpertCache.new(slots)
+        let held = Vec.filled(slots, Q4_EXPERTS)
+        let copies = 0u64
+        for _step in 0u32..500 {
+            c.next_step()
+            let experts: Vec<u32> = []
+            let taken: Vec<u32> = []
+            while experts.len() < Q4_ROUTED {
+                let e = (r.unit_f32() * 255.0f32).to_u32()
+                if [x for x in experts if x == e].is_empty() { experts.push(e) }
+            }
+            for e in experts {
+                let t = c.take(7, e)
+                let slot = t % EXPERT_LOADED
+                assert slot.to_u64() < slots
+                assert [x for x in taken if x == slot].is_empty()
+                if t < EXPERT_LOADED { held[slot.to_u64()] = e; copies += 1 }
+                taken.push(slot)
+            }
+            for k in 0u64..Q4_ROUTED { assert held[taken[k].to_u64()] == experts[k] }
+        }
+        assert copies + c.hits == 4000
+        assert c.hits > 0
+    }
+}

@@ -50,3 +50,4 @@ The arithmetic follows public references, so that results can be compared:
 
 `experiments/qwen4/qwen4.cu` contains no source text of another project. The order of operations and the constants follow the
 `qwen4exp` graph of [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
+`src/chonk.blood` is our own cache. The idea comes from [chonk.cpp](https://github.com/V3sr/chonk.cpp) (MIT).
