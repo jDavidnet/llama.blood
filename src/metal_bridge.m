@@ -83,7 +83,7 @@ int32_t bc_upload_range(uint64_t dst, uint64_t dst_off, const uint8_t *path, siz
 }
 int32_t bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t n, uint32_t *data, size_t count) {
     (void)op; (void)x; (void)y; (void)path; (void)n; (void)data; (void)count;
-    return bc_fail("the Qwen4 experiment needs Windows and an NVIDIA GPU");
+    return bc_fail("the Qwen4 experiment needs an NVIDIA GPU");
 }
 int32_t bc_buffer_new(uint64_t dev, uint64_t len, uint64_t *out_buf) {
     @autoreleasepool {

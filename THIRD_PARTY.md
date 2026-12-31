@@ -49,4 +49,5 @@ The arithmetic follows public references, so that results can be compared:
 ## Qwen4 experiment
 
 `experiments/qwen4/qwen4.cu` contains no source text of another project. The order of operations and the constants follow the
-`qwen4exp` graph of [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
+`qwen4exp` graph of [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). `q4_chat` in `src/qwen4.blood` writes chat prompts
+in the layout of the template inside the model file.

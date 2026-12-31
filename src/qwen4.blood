@@ -1,60 +1,122 @@
-/// Experimental Qwen4-35B-A3B for one GGUF file, on Windows with CUDA. See experiments/qwen4.
-/// The experts stay in the mapped file. The 8 routed experts of a layer are copied to the GPU before they run.
+/// Experimental Qwen4-35B-A3B on an NVIDIA GPU. The model runs in the library built from experiments/qwen4.
 namespace bcpp
 
-priv const Q4_LAYERS: u64 = 40
-priv const Q4_EXPERTS: u32 = 256
-priv const Q4_ROUTED: u64 = 8
-/// Size of the attention cache. Longer text also needs the model's sparse attention, which is not implemented.
-priv const Q4_CONTEXT: u64 = 2048
+/// Tokens per batch of a prompt. Matches MAX_BATCH in qwen4.cu.
+priv const Q4_BATCH: u64 = 512
+priv const Q4_VOCAB: u64 = 248320
 
-/// Operations of qwen4_cuda.dll: 0 load, 1 reset, 2 start a token, 3 run a layer up to its router, 4 run its experts, 5 pick a token, 6 ban token `x` and pick again.
+/// The operations of `qwen4_run` in qwen4.cu.
+priv const Q4_LOAD: u32 = 0
+priv const Q4_RESET: u32 = 1
+priv const Q4_RUN: u32 = 2
+priv const Q4_PICK: u32 = 3
+priv const Q4_BAN: u32 = 4
+priv const Q4_LOGITS: u32 = 5
+
 priv fn q4_call(op: u32, x: u32, y: u32, path: str, mut data: [u32]) needs { GpuSys } fails { GpuError } {
     check(GpuSys.bc_q4(op, x, y, path, mut data))?
 }
 
-/// Generates greedily from raw text. With `passes` 2 it runs the prompt again from an empty state.
-priv fn q4_run(a: GenArgs, passes: u32) needs { GpuSys, std.sys.Stdio, std.sys.Fs } fails { GpuError } {
-    if a.chat || !a.sp.is_plain_greedy() || a.n == 0 { fail GpuError { message: "Qwen4 supports greedy raw text with positive -n" } }
+/// A chat prompt as the template in the model file writes it: a system turn with the effort comes first, and thinking
+/// starts at once. `think` false gives the template's effort "off".
+priv fn q4_chat(tok: Tokenizer, msgs: [ChatMsg], think: bool) -> Vec<u32> fails { GpuError } {
+    let b = ChatBuf { ids: [], plain: "" }
+    b.mark(tok, "<|im_start|>")?
+    b.text(if think { "system\nReasoning effort is set to high." } else { "system\nReasoning effort is set to off." })
+    for m in msgs {
+        b.mark(tok, "<|im_end|>")?
+        b.text("\n")
+        b.mark(tok, "<|im_start|>")?
+        b.text(if m.role == ChatRole.System { "system\n" } else { "user\n" })
+        b.text(m.text)
+    }
+    b.mark(tok, "<|im_end|>")?
+    b.text("\n")
+    b.mark(tok, "<|im_start|>")?
+    b.text("assistant\n")
+    b.mark(tok, "<think>")?
+    if !think { b.mark(tok, "</think>")? }
+    b.flush(tok)
+    b.ids
+}
+
+/// The next token after the last one that ran.
+priv fn q4_next(a: GenArgs, tok: Tokenizer, mut sampler: Sampler, mut data: [u32]) -> u32 needs { GpuSys } fails { GpuError } {
+    if a.sp.is_plain_greedy() {
+        q4_call(Q4_PICK, 0, 0, "", mut data)?
+        // As in decode_step_ex: an end-of-generation token gives way to the best other token.
+        while a.ignore_eos && tok.is_eog(data[0]) { q4_call(Q4_BAN, data[0], 0, "", mut data)? }
+        return data[0]
+    }
+    q4_call(Q4_LOGITS, 0, 0, "", mut data)?
+    let row: Vec<f32> = []
+    for i in 0u64..Q4_VOCAB { row.push(std.f32.from_bits(data[i])) }
+    if a.ignore_eos { ban(mut row, tok.eog)? }
+    let t = sampler.sample(mut row)?
+    sampler.accept(t)
+    t
+}
+
+/// `generate --qwen4`. Runs `passes` times from an empty state. At most `layers` layers keep their experts on the GPU.
+priv fn q4_run(a: GenArgs, passes: u32, layers: u32) needs { GpuSys, std.sys.Stdio, std.sys.Fs } fails { GpuError } {
+    if a.n == 0 { fail GpuError { message: "--qwen4 needs -n 1 or more" } }
     let tok = Tokenizer.from_file(a.model)?
+    tok.check_model(Q4_VOCAB.to_u32())?
     let text = if a.have_prompt { a.prompt.clone() } else { read_file(a.file)? }
-    let ids = tok.encode(text, false)
-    if ids.is_empty() || ids.len() + a.n.to_u64() > Q4_CONTEXT { fail GpuError { message: "Qwen4 needs a nonempty prompt and at most $Q4_CONTEXT total tokens" } }
-    let data = Vec.filled(16u64, 0u32)
+    let ids: Vec<u32> = []
+    if a.chat {
+        if a.template != "" { fail GpuError { message: "--qwen4 uses the chat template of the model, without --chat-template" } }
+        let msgs: Vec<ChatMsg> = []
+        if a.have_system { msgs.push(ChatMsg { role: ChatRole.System, text: a.system.clone() }) }
+        msgs.push(ChatMsg { role: ChatRole.User, text: text })
+        ids = q4_chat(tok, msgs, !a.no_think)?
+    } else {
+        ids = tok.encode(text, false)
+    }
+    let np = ids.len()
+    if np == 0 { fail GpuError { message: "the prompt has no tokens" } }
+    if np + a.n.to_u64() > 0xFFFFFFFFu64 { fail GpuError { message: "too many tokens" } }
+    let data = Vec.filled(Q4_VOCAB, 0u32)
     let begin = std.perf.now_ns()
-    q4_call(0, 0, 0, a.model, mut data)?
-    let ready = std.perf.now_ns()
+    q4_call(Q4_LOAD, np.to_u32() + a.n, layers, a.model, mut data)?
+    let load_ms = ms(std.perf.now_ns() - begin)
+    let resident = data[0]
+    let mib = data[1]
     for pass in 0u32..passes {
-        q4_call(1, 0, 0, "", mut data)?
+        q4_call(Q4_RESET, 0, 0, "", mut data)?
+        let sampler = Sampler.new(a.sp)
+        for t in ids { sampler.accept(t) }
         let output: Vec<u32> = []
         let dec = Utf8Decoder.new()
         let t0 = std.perf.now_ns()
-        let first = t0
-        let token = ids[0]
-        for pos in 0u64..(ids.len() + a.n.to_u64() - 1) {
-            if pos < ids.len() { token = ids[pos] }
-            q4_call(2, token, pos.to_u32(), "", mut data)?
-            for layer in 0u64..Q4_LAYERS {
-                q4_call(3, layer.to_u32(), pos.to_u32(), "", mut data)?
-                for k in 0u64..Q4_ROUTED {
-                    if data[k] >= Q4_EXPERTS { fail GpuError { message: "invalid routed expert" } }
-                }
-                q4_call(4, layer.to_u32(), 0, "", mut data)?
-            }
-            if pos + 1 >= ids.len() {
-                q4_call(5, 0, 0, "", mut data)?
-                // As in decode_step_ex: an end-of-generation token gives way to the best other token.
-                while a.ignore_eos && tok.is_eog(data[0]) { q4_call(6, data[0], 0, "", mut data)? }
-                token = data[0]
-                if output.is_empty() { first = std.perf.now_ns() }
-                if tok.is_eog(token) { break }
-                output.push(token)
-                if !a.json { out(dec.push(tok.token_bytes(token)))? }
-            }
+        let at = 0u64
+        while at < np {
+            let n = std.num.min(np - at, Q4_BATCH)
+            for i in 0u64..n { data[i] = ids[at + i] }
+            q4_call(Q4_RUN, n.to_u32(), at.to_u32(), "", mut data)?
+            at += n
         }
-        let done = std.perf.now_ns()
+        // The first token comes from the prompt, so its time counts as prefill.
+        let t1 = std.perf.now_ns()
+        let steps = 0u64
+        for s in 0u32..a.n {
+            if s > 0 {
+                data[0] = output[output.len() - 1]
+                q4_call(Q4_RUN, 1, np.to_u32() + s - 1, "", mut data)?
+                steps += 1
+            }
+            let t = q4_next(a, tok, mut sampler, mut data)?
+            if s == 0 { t1 = std.perf.now_ns() }
+            if !a.ignore_eos && tok.is_eog(t) { break }
+            output.push(t)
+            if !a.json { out(dec.push(tok.token_bytes(t)))? }
+        }
+        let t2 = std.perf.now_ns()
         if a.json {
-            out("{\"prompt_ids\": ${json_ids(ids)}, \"tokens\": ${json_ids(output)}, \"load_ms\": ${ms(ready - begin)}, \"first_ms\": ${ms(first - t0)}, \"decode_ms\": ${ms(done - first)}, \"pass\": $pass}\n")?
-        } else { out("${dec.finish()}\n")? }
+            out("{\"prompt_ids\": ${json_ids(ids)}, \"tokens\": ${json_ids(output)}, \"load_ms\": $load_ms, \"prefill_ms\": ${ms(t1 - t0)}, \"decode_ms\": ${ms(t2 - t1)}, \"decode_steps\": $steps, \"expert_layers\": $resident, \"gpu_mib\": $mib}\n")?
+        } else {
+            out("${dec.finish()}\n")?
+        }
+        std.sys.Stdio.eprintln("load $load_ms ms, experts of $resident of 40 layers on the GPU, $mib MiB; prompt $np tokens in ${ms(t1 - t0)} ms, ${per_sec(np, t1 - t0)} tok/s; then $steps steps in ${ms(t2 - t1)} ms, ${per_sec(steps, t2 - t1)} tok/s")
     }
 }

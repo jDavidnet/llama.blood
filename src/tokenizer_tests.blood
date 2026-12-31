@@ -249,3 +249,18 @@ test "BPE returns the stored ID of a whole piece before considering pairs" {
     want.push(122)
     assert bpe_id_error(tok.encode_text(word), want, "whole piece plus z") == ""
 }
+
+test "Qwen4 counts combining marks as letters" {
+    // Each piece is a whole token, so the IDs show where the text was split.
+    let tok = bpe_fixture()
+    tok.max_digits = 1
+    let pieces = ["हिन्दी", " में", "हि", "न्", "!\u{301}", "\u{301}", "!"]
+    for i in 0u64..pieces.len() { tok.rank.insert(std.bytes.of_str(pieces[i]), 5000u32 + i.to_u32()) }
+    assert tok.encode_text("हिन्दी") != [5000u32]
+    tok.marks = true
+    assert tok.encode_text("हिन्दी में") == [5000u32, 5001]
+    // A mark can be the symbol before a word, or a word of its own.
+    assert tok.encode_text("!\u{301}") == [5004u32]
+    assert tok.encode_text("\u{301}") == [5005u32]
+    assert tok.encode_text("\u{301}!") == [5005u32, 5006]
+}

@@ -31,6 +31,8 @@ pub struct Tokenizer {
     pub cased: bool = false
     /// Whether a cased word takes the English contraction after it: Inkling 2 yes, Tekken no.
     pub cased_suffix: bool = false
+    /// Combining marks count as letters, as in Qwen4.
+    pub marks: bool = false
 }
 
 /// Special tokens that end a turn or the text, in the models we know.
@@ -231,6 +233,7 @@ pub fn Tokenizer.from_head(head: [u8]) -> Tokenizer fails { GpuError } {
         max_digits: max_digits,
         eog: [],
         cased: pre == "tekken",
+        marks: pre == "qwen4",
     }
     let nv = tok.vocab.len()
     if tok.bos.to_u64() >= nv { fail GpuError { message: "BOS token ${tok.bos} is outside the vocabulary of $nv tokens" } }
@@ -481,6 +484,8 @@ priv fn is_space(c: u32) -> bool {
 
 priv fn is_other(c: u32) -> bool { !(is_unicode_letter(c) || is_unicode_number(c) || is_space(c)) }
 
+priv fn is_word(c: u32, marks: bool) -> bool { is_unicode_letter(c) || (marks && is_unicode_mark(c)) }
+
 priv fn is_nl(c: u32) -> bool { c == 13 || c == 10 }
 
 priv fn lower_ascii(c: u32) -> u32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
@@ -501,8 +506,8 @@ priv fn contraction(s: [u32], i: u64) -> u64 {
 }
 
 /// End of the pre-token that starts at code point `i`: the llama-bpe rules, tried in order. The qwen2
-/// rules differ only in `max_digits`.
-priv fn split_end(s: [u32], i: u64, max_digits: u64) -> u64 {
+/// rules differ only in `max_digits`, and the qwen4 rules are those of qwen2 with `marks`.
+priv fn split_end(s: [u32], i: u64, max_digits: u64, marks: bool) -> u64 {
     let n = s.len()
     let c = s[i]
     if c == '\'' {
@@ -510,18 +515,19 @@ priv fn split_end(s: [u32], i: u64, max_digits: u64) -> u64 {
         if size > 0 { return i + 1 + size }
     }
     let j = if !is_nl(c) && !is_unicode_letter(c) && !is_unicode_number(c) { i + 1 } else { i }
-    if j < n && is_unicode_letter(s[j]) {
-        while j < n && is_unicode_letter(s[j]) { j += 1 }
+    if j < n && is_word(s[j], marks) {
+        while j < n && is_word(s[j], marks) { j += 1 }
         return j
     }
+    if is_word(c, marks) { return i + 1 }
     if is_unicode_number(c) {
         let k = i
         while k < n && k - i < max_digits && is_unicode_number(s[k]) { k += 1 }
         return k
     }
     j = if c == ' ' { i + 1 } else { i }
-    if j < n && is_other(s[j]) {
-        while j < n && is_other(s[j]) { j += 1 }
+    if j < n && is_other(s[j]) && !is_word(s[j], marks) {
+        while j < n && is_other(s[j]) && !is_word(s[j], marks) { j += 1 }
         while j < n && is_nl(s[j]) { j += 1 }
         return j
     }
@@ -585,7 +591,7 @@ priv fn split_end_cased(s: [u32], i: u64, max_digits: u64, suffix: bool) -> u64 
         while j < n && (is_nl(s[j]) || s[j] == '/') { j += 1 }
         return j
     }
-    split_end(s, i, max_digits)
+    split_end(s, i, max_digits, false)
 }
 
 /// Splits plain text bytes `b[from..to]` (valid UTF-8, no special tokens) and BPE-encodes each piece.
@@ -603,7 +609,7 @@ priv fn encode_plain(tok: Tokenizer, b: [u8], from: u64, to: u64, mut out: Vec<u
     let s = cps.view_of()
     let st: u64 = 0
     while st < cps.len() {
-        let end = if tok.cased { split_end_cased(s, st, tok.max_digits, tok.cased_suffix) } else { split_end(s, st, tok.max_digits) }
+        let end = if tok.cased { split_end_cased(s, st, tok.max_digits, tok.cased_suffix) } else { split_end(s, st, tok.max_digits, tok.marks) }
         bpe(tok, b[offs[st]..offs[end]], mut out)
         st = end
     }

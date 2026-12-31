@@ -1,4 +1,4 @@
-> **Experimental branch.** This branch adds a Qwen4-35B-A3B pilot, for Windows and CUDA only. See [experiments/qwen4](experiments/qwen4/README.md).
+> **Experimental branch.** This branch adds a Qwen4-35B-A3B pilot, for NVIDIA GPUs on Windows and Linux. See [experiments/qwen4](experiments/qwen4/README.md).
 
 <div align="center">
 

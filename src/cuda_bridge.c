@@ -856,30 +856,40 @@ void bc_release(uint64_t h) {
     free(p);
 }
 
-#ifdef _WIN32
-// Qwen4 experiment: calls qwen4_cuda.dll, built from experiments/qwen4/qwen4.cu, beside this executable.
+// Qwen4 experiment: calls the library built from experiments/qwen4/qwen4.cu, beside this executable.
 int32_t bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t n, uint32_t *data, size_t count) {
-    typedef int (*call_t)(uint32_t,uint32_t,uint32_t,const char*,uint32_t*,char*,size_t);
+    typedef int (*call_t)(uint32_t, uint32_t, uint32_t, const char *, uint32_t *, size_t, char *, size_t);
     static call_t call;
     if (!call) {
-        wchar_t name[32768];
-        DWORD len = GetModuleFileNameW(NULL, name, 32768);
-        if (!len || len >= 32750) return bc_fail("invalid executable path");
-        wchar_t *end = wcsrchr(name, L'\\');
-        if (!end) return bc_fail("no executable directory");
-        wcscpy_s(end+1,32768-(end+1-name),L"qwen4_cuda.dll");
-        HMODULE m = LoadLibraryW(name);
-        if (!m || !(call = (call_t)GetProcAddress(m,"q4_run"))) return bc_fail("cannot load qwen4_cuda.dll");
-    }
-    if (count != 16 || n >= 4096 || memchr(path,0,n)) return bc_fail("bad Qwen4 arguments");
-    char p[4096];
-    if(n) memcpy(p,path,n);
-    p[n]=0;
-    return call(op,x,y,p,data,bc_err,sizeof bc_err);
-}
+        char why[1024];
+#ifdef _WIN32
+        wchar_t name[4096];
+        const DWORD len = GetModuleFileNameW(NULL, name, 4000);
+        wchar_t *end = len && len < 4000 ? wcsrchr(name, L'\\') : NULL;
+        if (!end) return bc_fail("cannot tell the folder of this executable");
+        memcpy(end + 1, L"qwen4_cuda.dll", sizeof L"qwen4_cuda.dll");
+        HMODULE lib = LoadLibraryW(name);
+        if (lib) call = (call_t)GetProcAddress(lib, "qwen4_run");
+        if (!call) snprintf(why, sizeof why, "Windows error %lu", GetLastError());
 #else
-int32_t bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t n, uint32_t *data, size_t count) {
-    (void)op; (void)x; (void)y; (void)path; (void)n; (void)data; (void)count;
-    return bc_fail("the Qwen4 experiment needs Windows and an NVIDIA GPU");
-}
+        char qwen4_library[4096];
+        const ssize_t len = readlink("/proc/self/exe", qwen4_library, 4000);
+        qwen4_library[len > 0 ? len : 0] = 0;
+        char *end = strrchr(qwen4_library, '/');
+        if (!end) return bc_fail("cannot tell the folder of this executable");
+        memcpy(end + 1, "qwen4_cuda.so", sizeof "qwen4_cuda.so");
+        void *lib = dlopen(qwen4_library, RTLD_NOW | RTLD_LOCAL);
+        if (lib) call = (call_t)dlsym(lib, "qwen4_run");
+        if (!call) snprintf(why, sizeof why, "%s", dlerror());
 #endif
+        if (!call) {
+            snprintf(bc_err, sizeof bc_err, "cannot load the Qwen4 library, build it with experiments/qwen4/build.sh (%s)", why);
+            return -1;
+        }
+    }
+    char p[4096];
+    if (n >= sizeof p || memchr(path, 0, n)) return bc_fail("invalid path");
+    memcpy(p, path, n);
+    p[n] = 0;
+    return call(op, x, y, p, data, count, bc_err, sizeof bc_err);
+}

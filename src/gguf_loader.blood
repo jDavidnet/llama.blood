@@ -136,6 +136,7 @@ pub fn parse_meta(head: [u8], file_len: u64) -> Meta fails { GpuError } {
     let .Some(arch) = gguf.get_str(head, "general.architecture") else {
         fail GpuError { message: "missing GGUF key general.architecture" }
     }
+    if arch == "qwen4exp" { fail GpuError { message: "a Qwen4 model needs `generate --qwen4`, see experiments/qwen4/README.md" } }
     if arch != "llama" && arch != "qwen3" { fail GpuError { message: "unsupported architecture $arch, want llama or qwen3" } }
 
     let names: Vec<str> = []

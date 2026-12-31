@@ -37,9 +37,13 @@ elif [ "$(uname)" = Linux ]; then
   rc=0; extra=$(printf '%s\n' "$libs" | grep -vE '^(lib(c|m|dl|pthread)\.so\.[0-9]+|ld-linux-x86-64\.so\.2)$') || rc=$?
   if [ "$rc" -eq 0 ]; then echo "unexpected library: $extra"; exit 1; fi
   [ "$rc" -eq 1 ] || { echo "library scan failed (exit $rc)"; exit 1; }
-  # A library opened at run time is not in that list. The bridge may open the NVIDIA driver only.
+  # A library opened at run time is not in that list. The bridge may open the NVIDIA driver and, for the Qwen4 experiment, qwen4_cuda.so.
   opened=$(grep -oE 'dlopen\([^,]*' src/cuda_bridge.c) || { echo "no dlopen found in src/cuda_bridge.c"; exit 1; }
-  [ "$opened" = 'dlopen("libcuda.so.1"' ] || { echo "unexpected dlopen in src/cuda_bridge.c: $opened"; exit 1; }
+  [ "$opened" = 'dlopen("libcuda.so.1"
+dlopen(qwen4_library' ] || { echo "unexpected dlopen in src/cuda_bridge.c: $opened"; exit 1; }
+  grep -qxF '        memcpy(end + 1, "qwen4_cuda.so", sizeof "qwen4_cuda.so");' src/cuda_bridge.c || { echo "the name of the Qwen4 library changed in src/cuda_bridge.c"; exit 1; }
+  # The scan cannot cover that library: NVIDIA's CUDA runtime, which is linked into it, imports socket functions.
+  if [ -e qwen4_cuda.so ]; then echo "note: qwen4_cuda.so is not part of this check"; fi
 fi
 server="${1:-llama-blood-server}"
 if [ $# -eq 0 ] && [ ! -e "$server" ]; then echo "seal ok (no server binary to check)"; exit 0; fi

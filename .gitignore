@@ -37,3 +37,4 @@ tests/fixtures/
 
 # Qwen4 experiment
 qwen4_cuda.dll
+qwen4_cuda.so
