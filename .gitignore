@@ -34,3 +34,6 @@ gate0/data/
 gate0/out/
 verify-output/
 tests/fixtures/
+
+# Qwen4 experiment
+qwen4_cuda.dll

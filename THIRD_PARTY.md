@@ -45,3 +45,8 @@ The arithmetic follows public references, so that results can be compared:
   core instructions in `mma.cuh`.
 - The Unicode Character Database 15.1, as Python 3.13 ships it: the tables in `src/ink_unicode.blood`, which
   `tools/ink_unicode.py` generates.
+
+## Qwen4 experiment
+
+`experiments/qwen4/qwen4.cu` contains no source text of another project. The order of operations and the constants follow the
+`qwen4exp` graph of [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).

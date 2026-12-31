@@ -2,6 +2,7 @@
 namespace bcpp
 
 pub shareable extern service GpuSys {
+    priv fn bc_q4(op: u32, x: u32, y: u32, path: [u8], mut data: [u32]) -> i32 = "bc_q4";
     priv fn bc_last_error(mut buf: [u8]) -> u64 = "bc_last_error";
     priv fn bc_device_open(mut out_dev: u64, mut out_queue: u64) -> i32 = "bc_device_open";
     priv fn bc_device_info(dev: u64, what: u32) -> u64 = "bc_device_info";

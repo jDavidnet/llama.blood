@@ -1,0 +1,60 @@
+/// Experimental Qwen4-35B-A3B for one GGUF file, on Windows with CUDA. See experiments/qwen4.
+/// The experts stay in the mapped file. The 8 routed experts of a layer are copied to the GPU before they run.
+namespace bcpp
+
+priv const Q4_LAYERS: u64 = 40
+priv const Q4_EXPERTS: u32 = 256
+priv const Q4_ROUTED: u64 = 8
+/// Size of the attention cache. Longer text also needs the model's sparse attention, which is not implemented.
+priv const Q4_CONTEXT: u64 = 2048
+
+/// Operations of qwen4_cuda.dll: 0 load, 1 reset, 2 start a token, 3 run a layer up to its router, 4 run its experts, 5 pick a token, 6 ban token `x` and pick again.
+priv fn q4_call(op: u32, x: u32, y: u32, path: str, mut data: [u32]) needs { GpuSys } fails { GpuError } {
+    check(GpuSys.bc_q4(op, x, y, path, mut data))?
+}
+
+/// Generates greedily from raw text. With `passes` 2 it runs the prompt again from an empty state.
+priv fn q4_run(a: GenArgs, passes: u32) needs { GpuSys, std.sys.Stdio, std.sys.Fs } fails { GpuError } {
+    if a.chat || !a.sp.is_plain_greedy() || a.n == 0 { fail GpuError { message: "Qwen4 supports greedy raw text with positive -n" } }
+    let tok = Tokenizer.from_file(a.model)?
+    let text = if a.have_prompt { a.prompt.clone() } else { read_file(a.file)? }
+    let ids = tok.encode(text, false)
+    if ids.is_empty() || ids.len() + a.n.to_u64() > Q4_CONTEXT { fail GpuError { message: "Qwen4 needs a nonempty prompt and at most $Q4_CONTEXT total tokens" } }
+    let data = Vec.filled(16u64, 0u32)
+    let begin = std.perf.now_ns()
+    q4_call(0, 0, 0, a.model, mut data)?
+    let ready = std.perf.now_ns()
+    for pass in 0u32..passes {
+        q4_call(1, 0, 0, "", mut data)?
+        let output: Vec<u32> = []
+        let dec = Utf8Decoder.new()
+        let t0 = std.perf.now_ns()
+        let first = t0
+        let token = ids[0]
+        for pos in 0u64..(ids.len() + a.n.to_u64() - 1) {
+            if pos < ids.len() { token = ids[pos] }
+            q4_call(2, token, pos.to_u32(), "", mut data)?
+            for layer in 0u64..Q4_LAYERS {
+                q4_call(3, layer.to_u32(), pos.to_u32(), "", mut data)?
+                for k in 0u64..Q4_ROUTED {
+                    if data[k] >= Q4_EXPERTS { fail GpuError { message: "invalid routed expert" } }
+                }
+                q4_call(4, layer.to_u32(), 0, "", mut data)?
+            }
+            if pos + 1 >= ids.len() {
+                q4_call(5, 0, 0, "", mut data)?
+                // As in decode_step_ex: an end-of-generation token gives way to the best other token.
+                while a.ignore_eos && tok.is_eog(data[0]) { q4_call(6, data[0], 0, "", mut data)? }
+                token = data[0]
+                if output.is_empty() { first = std.perf.now_ns() }
+                if tok.is_eog(token) { break }
+                output.push(token)
+                if !a.json { out(dec.push(tok.token_bytes(token)))? }
+            }
+        }
+        let done = std.perf.now_ns()
+        if a.json {
+            out("{\"prompt_ids\": ${json_ids(ids)}, \"tokens\": ${json_ids(output)}, \"load_ms\": ${ms(ready - begin)}, \"first_ms\": ${ms(first - t0)}, \"decode_ms\": ${ms(done - first)}, \"pass\": $pass}\n")?
+        } else { out("${dec.finish()}\n")? }
+    }
+}

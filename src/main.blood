@@ -265,19 +265,21 @@ priv fn generate(a: GenArgs) needs { GpuSys, std.sys.Fs, std.sys.Stdio } fails {
 
 /// Parses `generate` flags, in any order after MODEL.
 priv fn generate_cmd(args: [str]) needs { GpuSys, std.sys.Fs, std.sys.Stdio } fails { GpuError } {
-    let usage = "usage: blood_cpp generate MODEL (--file PROMPT | --prompt TEXT) -n N [--chat] [--system TEXT] [--chat-template $CHAT_TEMPLATE_NAMES] [--no-think] $SAMPLE_USAGE [--ignore-eos] [--json]\n  Greedy unless --chat or a sampling flag is given; then llama.cpp's defaults apply (temp 0.8, top-k 40, top-p 0.95, min-p 0.05).\n  --no-think makes Qwen3 answer without thinking first.\n  --top-k 0 keeps the whole vocabulary and costs about 13 ms per token."
+    let usage = "usage: blood_cpp generate MODEL (--file PROMPT | --prompt TEXT) -n N [--chat] [--system TEXT] [--chat-template $CHAT_TEMPLATE_NAMES] [--no-think] $SAMPLE_USAGE [--ignore-eos] [--json]\n  Greedy unless --chat or a sampling flag is given; then llama.cpp's defaults apply (temp 0.8, top-k 40, top-p 0.95, min-p 0.05).\n  --no-think makes Qwen3 answer without thinking first.\n  --top-k 0 keeps the whole vocabulary and costs about 13 ms per token.\n  Experimental, for one Qwen4-35B-A3B file on Windows with CUDA (experiments/qwen4): --qwen4, and --repeat to run the prompt twice."
     if args.len() < 2 { fail GpuError { message: usage } }
     let ga = GenArgs {
         model: args[1].clone(), file: "", prompt: "", have_prompt: false, n: 0, ignore_eos: false, json: false,
         chat: false, system: "", have_system: false, template: "", no_think: false, sp: SampleParams.greedy(),
     }
     let sf = SampleFlags.new(llama_defaults())
+    let qwen4 = false
+    let passes = 1u32
     let have_n = false
     let have_template = false
     let i: u64 = 2
     while i < args.len() {
         let f = args[i].clone()
-        if f == "--ignore-eos" { ga.ignore_eos = true } else if f == "--json" { ga.json = true } else if f == "--chat" { ga.chat = true } else if f == "--no-think" { ga.no_think = true } else if i + 1 < args.len() {
+        if f == "--qwen4" { qwen4 = true } else if f == "--repeat" { passes = 2 } else if f == "--ignore-eos" { ga.ignore_eos = true } else if f == "--json" { ga.json = true } else if f == "--chat" { ga.chat = true } else if f == "--no-think" { ga.no_think = true } else if i + 1 < args.len() {
             let v = args[i + 1].clone()
             if f == "--file" {
                 ga.file = v
@@ -303,7 +305,10 @@ priv fn generate_cmd(args: [str]) needs { GpuSys, std.sys.Fs, std.sys.Stdio } fa
     if (ga.file == "") == !ga.have_prompt || !have_n { fail GpuError { message: usage } }
     if (ga.have_system || have_template || ga.no_think) && !ga.chat { fail GpuError { message: "--system, --chat-template, and --no-think need --chat" } }
     ga.sp = sf.params(ga.chat)?
-    generate(ga)?
+    if qwen4 { q4_run(ga, passes)? } else {
+        if passes != 1 { fail GpuError { message: "--repeat requires --qwen4" } }
+        generate(ga)?
+    }
 }
 
 priv fn read_file(file: str) -> str needs { std.sys.Fs } fails { GpuError } {

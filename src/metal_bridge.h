@@ -27,4 +27,5 @@ int32_t  bc_enc_dispatch(uint64_t enc, uint32_t gx, uint32_t gy, uint32_t gz, ui
 int32_t  bc_enc_barrier(uint64_t enc);
 int32_t  bc_cb_commit(uint64_t cb, uint64_t enc);
 int32_t  bc_cb_wait(uint64_t cb, uint64_t *out_gpu_start_ns, uint64_t *out_gpu_end_ns);
+int32_t  bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t path_len, uint32_t *data, size_t count); // experiments/qwen4
 void     bc_release(uint64_t handle);

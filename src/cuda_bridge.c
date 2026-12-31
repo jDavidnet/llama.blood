@@ -855,3 +855,31 @@ void bc_release(uint64_t h) {
     }
     free(p);
 }
+
+#ifdef _WIN32
+// Qwen4 experiment: calls qwen4_cuda.dll, built from experiments/qwen4/qwen4.cu, beside this executable.
+int32_t bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t n, uint32_t *data, size_t count) {
+    typedef int (*call_t)(uint32_t,uint32_t,uint32_t,const char*,uint32_t*,char*,size_t);
+    static call_t call;
+    if (!call) {
+        wchar_t name[32768];
+        DWORD len = GetModuleFileNameW(NULL, name, 32768);
+        if (!len || len >= 32750) return bc_fail("invalid executable path");
+        wchar_t *end = wcsrchr(name, L'\\');
+        if (!end) return bc_fail("no executable directory");
+        wcscpy_s(end+1,32768-(end+1-name),L"qwen4_cuda.dll");
+        HMODULE m = LoadLibraryW(name);
+        if (!m || !(call = (call_t)GetProcAddress(m,"q4_run"))) return bc_fail("cannot load qwen4_cuda.dll");
+    }
+    if (count != 16 || n >= 4096 || memchr(path,0,n)) return bc_fail("bad Qwen4 arguments");
+    char p[4096];
+    if(n) memcpy(p,path,n);
+    p[n]=0;
+    return call(op,x,y,p,data,bc_err,sizeof bc_err);
+}
+#else
+int32_t bc_q4(uint32_t op, uint32_t x, uint32_t y, const uint8_t *path, size_t n, uint32_t *data, size_t count) {
+    (void)op; (void)x; (void)y; (void)path; (void)n; (void)data; (void)count;
+    return bc_fail("the Qwen4 experiment needs Windows and an NVIDIA GPU");
+}
+#endif

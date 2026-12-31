@@ -178,7 +178,7 @@ pub fn Tokenizer.from_head(head: [u8]) -> Tokenizer fails { GpuError } {
     }
     let max_digits: u64 = match pre {
         "llama-bpe" => 3
-        "qwen2" | "tekken" => 1
+        "qwen2" | "qwen4" | "tekken" => 1
         _ => fail GpuError { message: "unsupported pre-tokenizer $pre, want llama-bpe, qwen2, or tekken" }
     }
     let .Some(toks) = gguf.get_array_info(head, "tokenizer.ggml.tokens") else {
